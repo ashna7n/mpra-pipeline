@@ -1,0 +1,41 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "mpra-pipeline"
+version = "1.1.0"
+description = "Run-agnostic analysis pipeline for massively parallel reporter assays"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "Ashna Nagpal", email = "ashna7n@stanford.edu" }]
+keywords = ["MPRA", "genomics", "reporter assay", "enhancer", "silencer"]
+
+# Deliberately minimal. Everything here is already in the lab's standard
+# environment, so `pip install git+https://...` works in a fresh molab
+# session without pulling a scientific stack the notebook does not use.
+dependencies = [
+    "numpy>=1.26",
+    "pandas>=2.0",
+    "scipy>=1.11",
+    "matplotlib>=3.8",
+    "tomli>=2.0; python_version < '3.11'",
+]
+
+[project.optional-dependencies]
+notebook = ["marimo>=0.25"]
+dev = ["pytest>=8.0"]
+
+[project.urls]
+Homepage = "https://github.com/ashna7n/mpra-pipeline"
+Issues = "https://github.com/ashna7n/mpra-pipeline/issues"
+
+[project.scripts]
+mpra = "mpra.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["mpra"]
+
+[tool.hatch.build.targets.sdist]
+include = ["mpra", "config", "notebooks", "sherlock", "tests", "README.md"]

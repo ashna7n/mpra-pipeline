@@ -1,0 +1,165 @@
+# MPRA-1 -- PPIF enhancer and silencer characterisation.
+#
+# 29 plasmids across 5 promoters (PPIF, pFTH1, pZCCHC24, pEF, minCMV), 5
+# barcodes each, 2 biological replicates, 3 technical replicates.
+#
+# Reference tables are generated from the primer sheet:
+#     python config/build_mpra1_config.py
+# That builder exists because pEF -- a promoter carried by 4 plasmids -- was
+# absent from every annotation file the previous pipeline wrote, so any
+# analysis touching pEF silently selected nothing.
+#
+# The eight questions this run was designed to answer are declared as
+# contrasts below rather than written as code.
+
+run_id = "mpra1"
+
+[paths]
+barcodes   = "mpra1/barcodes.tsv"
+annotation = "mpra1/plasmid_annotation.tsv"
+samples    = "mpra1/samples.tsv"
+counts_dir = "../../mpra3_analysis/data/mpra1_counts"
+fastq_dir  = "../../MPRA_1/Shawn_analysis_v2/fastq"
+out_dir    = "../results/mpra1"
+
+[counting]
+# shawn_compat reproduces the original matcha counting policy. Use it to
+# validate a recount against the published counts; use strict for anything
+# new.
+mode = "shawn_compat"
+barcode_length = 8
+seq_column = "barcode_seq"
+
+[activity]
+pool_technical_replicates = "sum"
+pseudocount = 1.0
+cpm_denominators = ["full"]
+
+[activity.reference]
+# Every element is normalised to its own promoter's noTFBS plasmid within
+# the same biological replicate. This is what makes activity comparable
+# across promoters whose baseline strengths differ by orders of magnitude.
+select   = { cre = "noTFBS" }
+match_on = ["promoter", "biorep", "treatment"]
+
+[qc]
+# MPRA-1 is deep and even: minimum pooled DNA count is 603, only one
+# barcode below 500. These floors flag essentially nothing here, which is
+# the correct outcome -- they are not tuned to force exclusions.
+min_dna_count = 100
+min_rna_count = 100
+lcpm_min_count = 10
+jackpot_top_n = 10
+# MPRA-1's top-10 share is 0.30 in both bioreps, a property of a 145-barcode
+# pool rather than a problem.
+jackpot_warn_fraction = 0.36
+barcode_heterogeneity_log2_range = 1.0
+
+[stats]
+# R rather than A: every question here is about an element relative to its
+# own promoter's baseline, not about absolute activity.
+value_column = "R_full"
+default_test = "permutation"
+n_permutations = 20000
+also_report = ["welch", "mann_whitney"]
+ci_method = "t"
+alpha = 0.05
+fdr_method = "bh"
+fdr_scope = "family"
+require_biorep_sign_agreement = true
+quality_filter = "pass"
+
+# --------------------------------------------------------------- contrasts
+# Q1-Q8, the questions this library was designed around.
+
+[[contrasts]]
+# Q1. Which PPIF elements are active enhancers in THP-1?
+# One-sample against R = 0, i.e. against the promoter's own baseline.
+id       = "Q1_active_enhancers"
+family   = "enhancers"
+kind     = "one_sample"
+group_by = "cre"
+select   = { promoter = "PPIF", cre = ["ePPIF", "Intron1_enh", "Intron5_enh", "low_ac_enh", "concat_enh"] }
+mu       = 0.0
+
+[[contrasts]]
+# Q2. Are enhancers orientation dependent? Forward vs reverse-complement of
+# the same element, paired on biological replicate (the barcodes differ
+# between the two plasmids, so barcode is not a valid pairing key).
+id       = "Q2_enhancer_orientation"
+family   = "enhancers"
+kind     = "two_sample"
+group_by = "cre"
+select    = { promoter = "PPIF", cre = ["ePPIF_rc", "concat_enh_rc", "ePPIF_low_ac_enh_rc"] }
+reference = { promoter = "PPIF", cre = ["ePPIF", "concat_enh", "ePPIF_low_ac_enh"] }
+
+[[contrasts]]
+# Q4. Does deleting the ZEB sites change enhancer activity?
+id        = "Q4_ZEB_deletion"
+family    = "enhancers"
+kind      = "two_sample"
+group_by  = "cre"
+select    = { promoter = "PPIF", cre = "ePPIF_noZEB" }
+reference = { promoter = "PPIF", cre = "ePPIF" }
+
+[[contrasts]]
+# Q5. Is there detectable repression, and on which promoters?
+id       = "Q5_silencer_repression"
+family   = "silencers"
+kind     = "one_sample"
+group_by = "promoter"
+select   = { cre = "silencer" }
+mu       = 0.0
+direction = "less"
+
+[[contrasts]]
+# Q6. Is the silencer orientation independent?
+id        = "Q6_silencer_orientation"
+family    = "silencers"
+kind      = "two_sample"
+group_by  = "promoter"
+select    = { cre = "silencer_rc" }
+reference = { cre = "silencer" }
+
+[[contrasts]]
+# Q7. Is silencer activity consistent across promoters?
+id       = "Q7_silencer_across_promoters"
+family   = "silencers"
+kind     = "anova"
+group_by = "promoter"
+select   = { cre = "silencer" }
+pairwise = true
+
+[[contrasts]]
+# Q8. Is the silencer dominant over the enhancer? The combined construct
+# against the enhancer alone.
+id        = "Q8_silencer_dominance"
+family    = "silencers"
+kind      = "two_sample"
+group_by  = "cre"
+select    = { promoter = "PPIF", cre = "ePPIF_silencer" }
+reference = { promoter = "PPIF", cre = "ePPIF" }
+
+# Q3 -- additive versus synergistic combination -- is not a two-group
+# comparison and is computed by `mpra.synergy`, declared below.
+
+[[synergy]]
+# Observed combined activity against the activity predicted by combining
+# the single elements, under both an additive model (effects add in linear
+# fold-change space) and a multiplicative one (effects add in log2 space).
+id       = "Q3_enhancer_synergy"
+promoter = "PPIF"
+combination = "ePPIF_low_ac_enh"
+elements    = ["ePPIF", "low_ac_enh"]
+
+[[synergy]]
+id       = "Q3_silencer_combination"
+promoter = "PPIF"
+combination = "ePPIF_silencer"
+elements    = ["ePPIF", "silencer"]
+
+[[synergy]]
+id       = "Q3_concatenated_enhancer"
+promoter = "PPIF"
+combination = "concat_enh"
+elements    = ["ePPIF_noZEB", "Intron1_enh", "Intron5_enh", "low_ac_enh"]

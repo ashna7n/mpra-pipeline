@@ -1,0 +1,20 @@
+# Outputs: everything here regenerates from a bundle in seconds.
+results/
+runs/
+__marimo__/
+
+# Data never belongs in this repo. The bundle lives on Oak and on your
+# laptop; the repo is code only.
+*.fastq
+*.fastq.gz
+*.bundle.zip
+*_bundle.zip
+
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+.ipynb_checkpoints/
+.DS_Store
+.pixi/

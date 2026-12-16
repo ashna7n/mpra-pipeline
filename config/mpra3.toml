@@ -1,0 +1,116 @@
+# MPRA-3 -- silencer discovery screen on the pFTH1 promoter.
+#
+# 40 candidate silencers + 2 native background-enhancer negatives, plus 7
+# control plasmids spiked in from MPRA-1 so that silencer activity has a
+# validated cross-run reference. 5 barcodes per plasmid, 2 biological
+# replicates, 3-4 technical replicates per library.
+#
+# Paths point at the existing mpra3_analysis tree so this pipeline can be run
+# alongside the old scripts and the outputs compared before switching over.
+
+run_id = "mpra3"
+
+[paths]
+barcodes   = "../../mpra3_analysis/config/barcodes.tsv"
+annotation = "../../mpra3_analysis/config/plasmid_annotation.tsv"
+samples    = "../../mpra3_analysis/config/samples_mpra3.tsv"
+counts_dir = "../../mpra3_analysis/data/mpra3_counts"
+fastq_dir  = "../../mpra3_analysis/data/mpra3_fastq"
+out_dir    = "../results/mpra3"
+
+[counting]
+# strict adds the downstream constant anchor check and the poly-G filter on
+# top of the original matcha policy. Validated against the published MPRA-1
+# counts: shawn_compat reproduces them at Pearson r > 0.9999 per library.
+mode = "strict"
+anchor = "CTAGAGT"
+barcode_length = 8
+seq_column = "barcode_seq"
+
+[activity]
+pool_technical_replicates = "sum"
+pseudocount = 1.0
+# A_full uses every barcode in this run's pool; A_shared uses only the 35
+# barcodes of the 7 plasmids shared with MPRA-1. The two agree up to a
+# per-library constant, and where they disagree that disagreement is itself
+# a pool-composition signal, so both are kept rather than collapsed.
+cpm_denominators = ["full", "shared"]
+shared_source_tag = "mpra1_spiked_control"
+
+[activity.reference]
+# R = element's activity minus its own promoter's noTFBS baseline, matched
+# within biological replicate. Cancels the CPM denominator entirely.
+select   = { cre = "noTFBS" }
+match_on = ["promoter", "biorep", "treatment"]
+
+[qc]
+# Both floors chosen from this run's own pooled depth distribution, which is
+# sharply bimodal: ~6-11 barcodes near zero, then a 5th percentile around
+# 5,000. Any floor between those two points flags the same barcodes.
+#
+# The RNA floor is the one that matters here. pXSC209 (pZCCHC24 noTFBS) has
+# barcodes with pooled RNA counts of 1 and 4 against DNA counts in the
+# thousands: it clears every DNA-only floor and produces activity values
+# near -8 log2. No legacy script caught it.
+min_dna_count = 100
+min_rna_count = 100
+lcpm_min_count = 10
+jackpot_top_n = 10
+jackpot_warn_fraction = 0.36
+barcode_heterogeneity_log2_range = 1.0
+
+[stats]
+value_column = "A_full"
+default_test = "permutation"
+n_permutations = 20000
+also_report = ["welch", "mann_whitney"]
+ci_method = "t"
+alpha = 0.05
+fdr_method = "bh"
+fdr_scope = "family"
+require_biorep_sign_agreement = true
+quality_filter = "pass"
+
+# --------------------------------------------------------------- contrasts
+
+[[contrasts]]
+# The screen. Each candidate's 10 values (5 barcodes x 2 bioreps) against
+# the pFTH1 noTFBS baseline's 10. Different barcodes on different plasmids,
+# so there is nothing to pair on.
+id        = "silencer_screen"
+family    = "screen"
+kind      = "two_sample"
+group_by  = "plasmid_id"
+select    = { role = "candidate" }
+reference = { plasmid_id = "pXSC206" }
+direction = "less"
+# A hit must reach half the repression of pXSC203, the silencer already
+# validated in MPRA-1, so that statistically clean but trivial effects are
+# not called.
+#
+# expected_direction records what that control is supposed to do. In this
+# run it does not do it: pXSC203 reads +0.37 log2 against pXSC206 where it
+# read -0.43 in MPRA-1, and the PPIF silencer control inverts the same way,
+# while both enhancer controls reproduce and are stronger. With the
+# repression reference inverted, on_inverted = "block" withholds calls
+# rather than scoring against a threshold built from a broken control.
+# Set it to "ignore" to score on q-value and replicate agreement alone.
+effect_floor = { reference = "pXSC203", fraction = 0.5, expected_direction = "less", on_inverted = "block" }
+
+[[contrasts]]
+# Sanity check: the native background enhancers should not repress.
+id        = "background_negatives"
+family    = "controls"
+kind      = "two_sample"
+group_by  = "plasmid_id"
+select    = { role = "background_negative" }
+reference = { plasmid_id = "pXSC206" }
+
+[[contrasts]]
+# Do the spiked-in controls behave as they did in MPRA-1?
+id        = "spiked_controls"
+family    = "controls"
+kind      = "two_sample"
+group_by  = "plasmid_id"
+select    = { role = "spiked_control", cre = ["ePPIF", "silencer"] }
+reference = { plasmid_id = "pXSC206" }

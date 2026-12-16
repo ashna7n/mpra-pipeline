@@ -1,0 +1,30 @@
+[workspace]
+channels = ["conda-forge"]
+name = "mpra_pipeline"
+platforms = ["osx-arm64"]
+version = "1.0.0"
+
+[tasks]
+# Both runs, end to end from existing counts.
+mpra3 = "python main.py --config config/mpra3.toml --steps all"
+mpra1 = "python main.py --config config/mpra1.toml --steps activity,qc,stats,figures,report"
+# Cross-run comparison of the shared control plasmids.
+crossrun = "python -m mpra.crossrun config/mpra1.toml config/mpra3.toml --output results/cross_run_controls.tsv"
+# Verification.
+test = "python tests/test_stats.py"
+verify = "python tests/verify_against_legacy.py"
+
+[dependencies]
+# tomllib is stdlib from 3.11; the config loader falls back to tomli below that.
+python = "3.12.*"
+pandas = ">=2.0,<4"
+numpy = ">=1.26,<3"
+scipy = ">=1.11,<2"
+matplotlib = ">=3.8,<4"
+
+[feature.notebook.dependencies]
+jupyterlab = "*"
+ipykernel = "*"
+
+[environments]
+notebook = ["notebook"]
