@@ -19,10 +19,11 @@ dist/
 .DS_Store
 .pixi/
 
-# Generated from the primer sheet by config/build_mpra1_config.py.
-# Not committed: these carry the library barcode design, which should not
-# go into a public repo before publication. Regenerate with that script.
-config/mpra1/
+# Generated from the primer sheet by examples/build_mpra1_config.py.
+# Not committed: these carry the library's barcode design, which should
+# not go into a public repo before publication. Regenerate with:
+#     python examples/build_mpra1_config.py
+examples/mpra1_tables/
 .snakemake/
 
 # Superseded by workflow/ -- see sherlock/README.md
