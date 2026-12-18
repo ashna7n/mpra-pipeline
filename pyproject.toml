@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mpra-pipeline"
-version = "1.1.0"
+version = "2.0.0"
 description = "Run-agnostic analysis pipeline for massively parallel reporter assays"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -12,20 +12,36 @@ license = { text = "MIT" }
 authors = [{ name = "Ashna Nagpal", email = "ashna7n@stanford.edu" }]
 keywords = ["MPRA", "genomics", "reporter assay", "enhancer", "silencer"]
 
-# Deliberately minimal. Everything here is already in the lab's standard
-# environment, so `pip install git+https://...` works in a fresh molab
-# session without pulling a scientific stack the notebook does not use.
+# EMPTY ON PURPOSE. The cluster half of this pipeline (counting,
+# aggregation, the QC gate, writing a bundle) is stdlib-only, so
+# installing it on Sherlock must not drag in numpy -- on an HPC login node
+# pip will try to build numpy from source and fail. Everything heavier is
+# an extra.
+#
+#   pip install mpra-pipeline                # cluster: nothing compiles
+#   pip install 'mpra-pipeline[analysis]'    # laptop: pandas, scipy, plots
+#   pip install 'mpra-pipeline[notebook]'    # the above plus marimo
 dependencies = [
+    "tomli>=2.0; python_version < '3.11'",   # pure Python, no build step
+]
+
+[project.optional-dependencies]
+# Reading bundles, computing activity, statistics and figures. Laptop and
+# molab only.
+analysis = [
     "numpy>=1.26",
     "pandas>=2.0",
     "scipy>=1.11",
     "matplotlib>=3.8",
-    "tomli>=2.0; python_version < '3.11'",
 ]
-
-[project.optional-dependencies]
-notebook = ["marimo>=0.25"]
-dev = ["pytest>=8.0"]
+notebook = [
+    "mpra-pipeline[analysis]",
+    "marimo>=0.25",
+    "altair>=5.4",
+]
+# The orchestrator for the cluster half. Pure-Python wheels only.
+cluster = ["snakemake>=8", "snakemake-executor-plugin-slurm"]
+dev = ["mpra-pipeline[analysis]", "pytest>=8.0"]
 
 [project.urls]
 Homepage = "https://github.com/ashna7n/mpra-pipeline"
@@ -34,8 +50,11 @@ Issues = "https://github.com/ashna7n/mpra-pipeline/issues"
 [project.scripts]
 mpra = "mpra.cli:main"
 
+
+
 [tool.hatch.build.targets.wheel]
 packages = ["mpra"]
 
 [tool.hatch.build.targets.sdist]
-include = ["mpra", "config", "notebooks", "sherlock", "tests", "README.md"]
+include = ["mpra", "config", "templates", "notebooks", "workflow",
+           "profiles", "scripts", "tests", "R", "README.md", "START_HERE.md"]

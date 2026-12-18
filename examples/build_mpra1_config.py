@@ -20,7 +20,7 @@ from pathlib import Path
 HERE = Path(__file__).parent
 PRIMERS = (HERE / ".." / ".." / "MPRA_1" / "Shawn_analysis_v2" / "config"
            / "2026-01-30 MPRA_BC_primers.csv").resolve()
-OUT = HERE / "mpra1"
+OUT = HERE / "mpra1_tables"
 
 # plasmid N in MPRA-1's barcode sheet corresponds to pXSC(179+N) in the
 # plasmid maps. Verified in 00_build_config.py against PLASMID_MAPS_MPRA-1/.

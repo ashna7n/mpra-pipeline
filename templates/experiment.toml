@@ -1,0 +1,167 @@
+# ===========================================================================
+#  EXPERIMENT:  __EXPERIMENT__
+#  created      __DATE__
+#
+#  This is the only file you normally edit. Name the experiment on the line
+#  below; everything else -- where results go on Oak, what the bundle is
+#  called, what the notebooks show -- follows from it.
+# ===========================================================================
+
+experiment = "__EXPERIMENT__"
+
+# A sentence for your future self. Appears in the bundle manifest and the
+# QC report, so a result always carries its own description.
+description = ""
+
+
+# ---------------------------------------------------------------------------
+#  1. WHERE THE READS ARE
+#
+#  Set bcl_dir to demultiplex from the sequencer output, or leave it empty
+#  and set fastq_dir if you already have per-sample FASTQ.
+#  `scripts/inspect_run.sh` tells you which case you are in.
+# ---------------------------------------------------------------------------
+[run]
+bcl_dir     = ""
+fastq_dir   = ""
+samplesheet = "inputs/SampleSheet_bclconvert.csv"
+
+# NextSeq 550 has 4 lanes; this is one pooled amplicon library, so lane is
+# not a covariate worth carrying. One FASTQ per library rather than four.
+no_lane_splitting = true
+# i7 indices in this design have minimum pairwise Hamming distance 3, so one
+# mismatch is safe. Check yours before raising it.
+barcode_mismatches = 1
+
+
+# ---------------------------------------------------------------------------
+#  2. REFERENCE TABLES
+#
+#  All three live in inputs/.
+#
+#  barcodes.tsv    barcode_id, plasmid_id, barcode_seq
+#  samples.tsv     sample_id, assay (DNA/RNA), biorep, techrep, counts_file
+#                  optional: treatment, fastq_r1_glob
+#  annotation.tsv  plasmid_id, promoter, cre, role
+# ---------------------------------------------------------------------------
+# Everything you supply lives in inputs/; everything the pipeline makes
+# lives in outputs/. This file stays at the top because it is the one you
+# edit.
+[paths]
+barcodes   = "inputs/barcodes.tsv"
+annotation = "inputs/plasmid_annotation.tsv"
+samples    = "inputs/samples.tsv"
+out_dir    = "outputs/analysis"
+
+
+# ---------------------------------------------------------------------------
+#  3. READ STRUCTURE
+#
+#  Getting this wrong does not raise an error, it returns zeros. A previous
+#  run of this assay searched for an anchor sitting on the opposite strand
+#  and extracted nothing from ~70M reads across 31 libraries. So:
+#    - orientation is probed on the first `probe_reads` reads and reported
+#    - the QC gate fails the run if extraction falls below its threshold
+# ---------------------------------------------------------------------------
+[counting]
+mode           = "strict"      # strict | shawn_compat
+barcode_length = 8
+offset         = 0             # where the barcode starts in Read1
+anchor         = "CTAGAGT"     # constant sequence immediately after it
+anchor_window  = 8             # position mode: slack past the designed
+                               # position. search mode: how far to look.
+# position: the barcode is the fixed slice and the anchor only filters.
+# search:   the barcode is taken 5' of the located anchor.
+# On MPRA-3 these differ on 0.005% of reads, and `search` can reassign reads
+# between barcodes of one plasmid, so `position` is the default.
+anchor_mode    = "position"
+orientation    = "auto"        # auto | fwd | rc
+max_mismatches = 1             # 1-mismatch rescue, unique nearest neighbour only
+# On a two-colour NextSeq an unlit cluster is called G, not N, so dark cycles
+# produce G-rich reads that look like data. Tallied separately, not counted
+# as unmatched. The pipeline refuses to run if a real barcode is this G-rich.
+polyg_frac     = 0.875
+probe_reads    = 200000
+seq_column     = "barcode_seq"
+qc_sample_every = 50           # 1 read in N contributes to the quality metrics
+
+
+# ---------------------------------------------------------------------------
+#  4. QC GATE
+#
+#  Checked on the cluster after counting. Counting that returns zeros does
+#  not fail, so these thresholds are the only thing between a failed
+#  extraction and a plausible-looking figure.
+# ---------------------------------------------------------------------------
+[gates]
+min_frac_barcode_extracted = 0.80
+min_match_rate             = 0.80
+max_frac_polyg_of_extracted = 0.05
+min_frac_barcodes_detected = 0.90
+min_total_reads            = 100000
+
+
+# ---------------------------------------------------------------------------
+#  5. ACTIVITY
+# ---------------------------------------------------------------------------
+[activity]
+pool_technical_replicates = "sum"   # identical to "mean" after CPM
+pseudocount = 1.0                   # a zero-guard, not a normalisation
+cpm_denominators = ["full"]
+
+[activity.reference]
+# Each element is normalised to its own promoter's baseline within the same
+# biological replicate. Cancels the CPM denominator entirely.
+select   = { cre = "noTFBS" }
+match_on = ["promoter", "biorep", "treatment"]
+
+
+# ---------------------------------------------------------------------------
+#  6. QUALITY FLOORS
+#
+#  These FLAG barcodes, they do not drop them. Read them off this run's own
+#  pooled depth distribution (qc_summary.tsv) rather than guessing.
+# ---------------------------------------------------------------------------
+[qc]
+min_dna_count  = 100
+min_rna_count  = 100
+lcpm_min_count = 10
+jackpot_top_n  = 10
+jackpot_warn_fraction = 0.36
+barcode_heterogeneity_log2_range = 1.0
+
+
+# ---------------------------------------------------------------------------
+#  7. STATISTICS
+# ---------------------------------------------------------------------------
+[stats]
+value_column   = "A_full"
+default_test   = "permutation"
+n_permutations = 20000
+also_report    = ["welch", "mann_whitney"]
+ci_method      = "t"
+alpha          = 0.05
+fdr_method     = "bh"
+fdr_scope      = "family"
+require_biorep_sign_agreement = true
+quality_filter = "pass"
+
+
+# ---------------------------------------------------------------------------
+#  8. QUESTIONS
+#
+#  Declare comparisons here to have them computed on every run. Anything
+#  exploratory belongs in notebooks/02_compare.py instead -- this section is
+#  for the questions the experiment was designed to answer.
+#
+#  kinds: two_sample | paired | one_sample | anova
+#
+#  [[contrasts]]
+#  id        = "my_screen"
+#  family    = "screen"
+#  kind      = "two_sample"
+#  group_by  = "plasmid_id"
+#  select    = { role = "candidate" }
+#  reference = { plasmid_id = "pXSC206" }
+#  direction = "less"
+# ---------------------------------------------------------------------------

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run the pipeline from a checkout, without installing it.
 
-    python main.py --config config/mpra3.toml --steps all
+    python main.py --config Experiments/MPRA_3/experiment.toml --steps all
 
 Identical to the `mpra` command that `pip install` provides; this exists so
 the repo works the moment it is cloned.

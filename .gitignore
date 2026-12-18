@@ -18,3 +18,15 @@ dist/
 .ipynb_checkpoints/
 .DS_Store
 .pixi/
+
+# Generated from the primer sheet by config/build_mpra1_config.py.
+# Not committed: these carry the library barcode design, which should not
+# go into a public repo before publication. Regenerate with that script.
+config/mpra1/
+.snakemake/
+
+# Superseded by workflow/ -- see sherlock/README.md
+
+# Local scratch from running the examples.
+_scratch_results/
+Experiments/

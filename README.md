@@ -10,8 +10,11 @@ sample layout, depth floors, and the statistical questions themselves —
 lives in a TOML config. Adding a question to a run means adding a
 `[[contrasts]]` block, not editing the pipeline.
 
-**[WORKFLOW.md](WORKFLOW.md) is the place to start** — the two commands per
-run, where files live on Oak, and how the notebooks fit together.
+**[START_HERE.md](START_HERE.md) is the place to start** — setup from
+nothing, then the three commands you repeat per run.
+
+This file is the other half: why the pipeline does what it does. What
+was measured, which decisions it drove, and what was rejected.
 
 The analysis comes in two halves, deliberately:
 
@@ -29,9 +32,19 @@ statistic, so a number you get by clicking equals the number the command
 line produces. `tests/test_notebooks.py` asserts it.
 
 ```
-mpra --config config/mpra3.toml --steps all             # installed
-python main.py --config config/mpra3.toml --steps all   # from a clone
-marimo edit notebooks/01_qc_and_counts.py
+mpra init MPRA_4                             # name a new experiment
+bash scripts/run_sherlock.sh MPRA_4          # count on the cluster
+marimo edit notebooks/01_qc_and_counts.py    # QC and counts
+marimo edit notebooks/02_compare.py          # label and compare
+```
+
+The cluster half is a Snakemake workflow and is **stdlib-only** -- no
+pandas, no numpy, no plots -- for reasons recorded in
+[START_HERE.md](START_HERE.md) and enforced by `tests/test_cluster_imports.py`.
+Local analysis still runs from the command line too:
+
+```
+mpra --config <experiment.toml> --steps all
 ```
 
 ---
@@ -60,12 +73,16 @@ cores**, so a full MPRA-3 run is minutes, not something to schedule around.
 mpra_pipeline/
   main.py                    run from a clone without installing
   pyproject.toml             installable as `mpra-pipeline`
-  WORKFLOW.md                two commands per run, Oak layout, molab
+  START_HERE.md              setup and the per-run loop
   mpra/
     config.py                TOML loading, defaults, validation
     io.py                    reference tables, count files, xlsx reader
-    counting.py              FASTQ -> counts, plus sampled read quality
-    bundle.py                the 18 KB run bundle: write, verify, unpack
+    _tsv.py, _toml.py        stdlib table and config readers (no pandas)
+    counting.py              FASTQ -> counts, orientation probe, read quality
+    aggregate.py             merge counts, apply the QC gate, write the report
+    bundle.py                the ~20 KB run bundle: write, verify, unpack
+    scaffold.py              `mpra init` -- create an experiment
+    locate.py                find bundles on whichever mount Oak is on
     activity.py              pooling, CPM, A, R, quality flags
     qc.py                    seven quality checks
     stats.py                 tests, intervals, FDR, variance components
@@ -79,16 +96,24 @@ mpra_pipeline/
   notebooks/
     01_qc_and_counts.py      marimo, Part 1
     02_compare.py            marimo, Part 2
-    pipeline.ipynb           older Jupyter twin, superseded by the above
-  sherlock/
-    config.sh                Oak layout and cluster settings
-    01_demux.sbatch          BCL -> FASTQ, with SampleSheet validation
-    02_count.sbatch          FASTQ -> counts -> bundle, with gates
-    run.sh                   submit both, the second depending on the first
-  scripts/pull.sh            bring a run's bundle down from Oak
+  workflow/
+    Snakefile                the cluster half: reads in, bundle out
+    rules/demux.smk          BCL -> FASTQ, with SampleSheet and
+                             undetermined-fraction gates
+    rules/count.smk          one counting job per library, then the QC gate
+  profiles/sherlock/         SLURM settings for the engreitz partition
+  scripts/
+    env_sherlock.sh          modules + venv, in the order that works
+    inspect_run.sh           read-only recon before anything expensive
+    run_sherlock.sh          the launcher; resolves $SCRATCH
+  templates/experiment.toml  what `mpra init` copies
   R/mpranalyze_runner.R      the R side of the optional cross-check
-  config/                    one TOML per run
-  tests/                     statistics, notebooks, legacy concordance
+  config/                    legacy per-run TOMLs (mpra1, mpra3)
+  tests/
+    test_cluster_imports.py  the cluster core must stay stdlib-only
+    test_stats.py            the statistics
+    test_notebooks.py        notebooks vs the command line
+    verify_against_legacy.py concordance with mpra3_analysis
 ```
 
 ---
@@ -280,7 +305,7 @@ Set `on_inverted = "ignore"` in the contrast's `effect_floor` to score on
 q-value and replicate agreement alone — the same 21, honestly labelled.
 
 Whether those 21 are real is now a question about the experiment, not the
-code. `python -m mpra.crossrun config/mpra1.toml config/mpra3.toml` writes
+code. `python -m mpra.crossrun <a>/experiment.toml <b>/experiment.toml` writes
 the full comparison.
 
 ---
@@ -368,13 +393,122 @@ retrieved via PubMed.
 
 ---
 
+## The QC gate
+
+Counting that extracts nothing does not raise an error — it returns zeros,
+which look like a biological result. So the run stops here rather than
+three figures later. Thresholds live in `[gates]` in the experiment config:
+
+| check | default | what it catches |
+|---|---|---|
+| `min_frac_barcode_extracted` | 0.80 | the anchor is not where the config says |
+| `min_match_rate` | 0.80 | wrong whitelist, wrong strand, wrong library |
+| `max_frac_polyg_of_extracted` | 0.05 | NextSeq dark cycles read as G, not N |
+| `min_frac_barcodes_detected` | 0.90 | pool or transduction dropout |
+| `min_total_reads` | 100,000 | a library that barely sequenced |
+
+plus a check that all libraries agree on barcode orientation — if half the
+run reads the opposite strand, the counts are not comparable and averaging
+them would be meaningless.
+
+Verified both ways on real data: MPRA-3 passes with 97–98% match rates,
+and a deliberately reverse-complemented whitelist fails with match rates
+of 9.8% and publishes nothing.
+
+### Orientation
+
+Read1 may carry the barcode or its reverse complement depending on where
+the custom primer sits, and getting it wrong returns zeros rather than an
+error. A previous run of this assay searched for an anchor on the opposite
+strand and extracted nothing from ~70M reads across 31 libraries.
+
+So orientation is probed on the first 200,000 reads of every library and
+reported as `orientation_used`, `frac_hit_fwd` and `frac_hit_rc` in
+`qc_summary.tsv`. The probe is deliberately anchor-free — requiring the
+anchor would be circular, since a read on the other strand carries a
+different constant sequence. The anchor is then checked separately in both
+orientations, and a library that matches a whitelist but carries neither
+anchor is counted without the anchor filter, with `anchor_found` false,
+rather than the anchor silently rejecting every read.
+
+Tested: with the whitelist reverse-complemented, `orientation = "auto"`
+recovers the run completely (97% match, every library `rc`), and pinning
+`orientation = "fwd"` makes the gate fail loudly.
+
+---
+
+---
+
+## Why no pandas on the cluster
+
+Your HDACi workflow's env file already records the reason:
+
+> *"NOT pandas/numpy: the Snakefile and all workflow/scripts are
+> stdlib-only"* — because *"on an HPC login node pip will happily try to
+> compile numpy from source and fail."*
+
+That decision is now enforced rather than remembered.
+`tests/test_cluster_imports.py` imports each cluster module in a fresh
+interpreter and fails if pandas, numpy, scipy, matplotlib or altair show
+up in `sys.modules`:
+
+```
+mpra._tsv  mpra.config  mpra.counting  mpra.aggregate  mpra.bundle   <- stdlib only
+mpra.io  mpra.activity  mpra.qc  mpra.stats  mpra.compare  ...       <- pandas fine
+```
+
+The second group only ever runs on a laptop or in molab. The same
+reasoning drove the other cluster choices, all taken from your own notes:
+
+- **`use-conda: false`.** Passing `--use-conda` without a conda binary on
+  PATH is a hard error. Tools come from Lmod modules plus a pip venv.
+- **`slurm_partition: engreitz`.** The lab's own 9 nodes, not preemptible.
+  `normal` has been observed with zero idle nodes and ~54,000 cores
+  queued, leaving jobs in PENDING indefinitely. Fall back to `owners` if
+  engreitz is saturated — more nodes, preemptible, which `retries: 2`
+  absorbs. Check with `sh_part`.
+- **Resources sized close to the real need.** Over-requesting is not free;
+  SLURM makes you queue for cores you never use.
+- **`.snakemake/` lives in scratch**, not the repo and not Oak, so a
+  killed run never leaves a stale lock in a shared directory.
+
+---
+
+---
+
+## Reproducibility
+
+`MPRA_3_bundle.zip` is the unit. It holds the counts, the per-library QC,
+the read-quality arrays, the reference tables, the QC report and the exact
+config, and its manifest records the pipeline's git commit and a SHA-256
+of every member. `open_bundle()` verifies those checksums on load. Given a
+figure and its bundle you can always answer which code and which settings
+produced it.
+
+`provenance/PUBLISHED.txt` records who published, when, from which scratch
+directory, the git commit and how many files were uncommitted at the time.
+
+Verified: the Snakemake workflow reproduces the previously validated MPRA-3
+counts **byte-for-byte across all 13 libraries**, and the activity computed
+from its bundle matches the command-line pipeline.
+
+---
+
+---
+
 ## Verification
 
 ```
+python tests/test_cluster_imports.py       # no pandas on the cluster
 python tests/test_stats.py                 # unit tests on the statistics
 python tests/test_notebooks.py             # notebooks vs the command line
 python tests/verify_against_legacy.py      # concordance with mpra3_analysis
 ```
+
+The Snakemake workflow reproduces the previously validated MPRA-3 counts
+**byte-for-byte across all 13 libraries**, and the QC gate was verified in
+both directions: it passes the real run at 97-98% match rates and fails a
+deliberately reverse-complemented whitelist at 9.8%, publishing nothing.
 
 `test_notebooks.py` is what keeps the two halves honest. It runs both
 notebooks end to end as scripts, checks that the bundle path reproduces
@@ -402,7 +536,7 @@ propagation in the synergy module, and the design-effect arithmetic.
 
 ## Adding a run
 
-[WORKFLOW.md](WORKFLOW.md) has the operational version (Sherlock, Oak, pulling the bundle). This is what goes into the config itself.
+[START_HERE.md](START_HERE.md) has the operational version. This is what goes into the config itself.
 
 1. Write `config/<run>.toml`. Copy the nearest existing one; only `run_id`,
    `[paths]` and the contrasts have to change.

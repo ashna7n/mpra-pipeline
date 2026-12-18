@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check this pipeline against the mpra3_analysis scripts it replaces.
 
-Run after `main.py --config config/mpra3.toml --steps activity,stats`:
+Run after `mpra --config examples/mpra3.toml --steps activity,stats`:
 
     python tests/verify_against_legacy.py
 
@@ -22,7 +22,7 @@ from scipy import stats as sps
 HERE = Path(__file__).parent
 ROOT = HERE.parent
 LEGACY = ROOT / ".." / "mpra3_analysis" / "results"
-NEW = ROOT / "results" / "mpra3"
+NEW = ROOT / "_scratch_results" / "mpra3"
 
 
 def ok(label: str, passed: bool, detail: str = "") -> bool:

@@ -1,0 +1,263 @@
+# ===========================================================================
+#  MPRA pipeline -- the cluster half.
+#
+#  Reads in, counts and a bundle out. Nothing here draws a figure and
+#  nothing here needs pandas; every plot is made interactively in
+#  notebooks/01_qc_and_counts.py from the bundle this produces.
+#
+#  Data flow. Never writes to the sequencing run directory.
+#
+#    OAK   run_dir (read-only)
+#      |  rule stage_run   rsync out of it, never into it
+#      v
+#    SCRATCH  $SCRATCH/mpra/<experiment>/      large, purged after ~90 days
+#      work/rundir, work/demux, work/fastq, work/counts, work/logs
+#      results/counts_barcode.tsv, qc_summary.tsv, qc_report.txt, bundle.zip
+#      |  rule publish     copies only the small final files
+#      v
+#    OAK   Experiments/<experiment>/           small, permanent, backed up
+#      experiment.toml                        the file you edit
+#      inputs/     what you supplied, never written to by the workflow
+#      outputs/    <experiment>_bundle.zip, counts/, qc/, provenance/
+#
+#  Usage (via the launcher, which resolves $SCRATCH for you):
+#    bash scripts/run_sherlock.sh MPRA_4 --dry-run
+#    bash scripts/run_sherlock.sh MPRA_4 qc       # stop after the QC gate
+#    bash scripts/run_sherlock.sh MPRA_4          # everything, then publish
+# ===========================================================================
+
+import os
+import sys
+from pathlib import Path
+
+# The pipeline package, importable without installation. Only the
+# stdlib-only modules are used from inside rules; see mpra/_tsv.py for why
+# pandas is kept out of everything the cluster runs.
+PIPELINE_DIR = Path(workflow.basedir).parent
+sys.path.insert(0, str(PIPELINE_DIR))
+
+from mpra import _toml, _tsv  # noqa: E402
+
+shell.executable("/bin/bash")
+shell.prefix("set -euo pipefail; ")
+
+
+# ---------------------------------------------------------------------------
+# configuration
+#
+# One TOML per experiment, the same file the notebooks and the CLI read, so
+# a setting cannot mean one thing on the cluster and another on a laptop.
+# Snakemake's own --configfile only understands YAML/JSON, so it is loaded
+# here with tomllib (stdlib since 3.11).
+# ---------------------------------------------------------------------------
+EXPERIMENT_DIR = Path(config.get("experiment_dir", ".")).resolve()
+CONFIG_PATH = Path(config.get("experiment_config",
+                              EXPERIMENT_DIR / "experiment.toml")).resolve()
+if not CONFIG_PATH.exists():
+    raise WorkflowError(
+        f"experiment config not found: {CONFIG_PATH}\n"
+        f"Create one with:  mpra init <NAME>")
+
+EXP = _toml.load(CONFIG_PATH)
+
+EXPERIMENT = EXP.get("experiment") or EXP.get("run_id")
+if not EXPERIMENT:
+    raise WorkflowError(f'{CONFIG_PATH}: add  experiment = "<NAME>"  at the top')
+
+RUN = EXP.get("run", {})
+COUNTING = EXP.get("counting", {})
+GATES = EXP.get("gates", {})
+
+
+def exp_path(value, default=None):
+    """Resolve a config path against the experiment directory."""
+    if not value:
+        return default
+    p = Path(os.path.expandvars(str(value))).expanduser()
+    return p if p.is_absolute() else (EXPERIMENT_DIR / p).resolve()
+
+
+# ---------------------------------------------------------------------------
+# where things live
+# ---------------------------------------------------------------------------
+_scratch = config.get("scratch_root") or os.path.join(
+    os.environ.get("SCRATCH", "/tmp"), "mpra", EXPERIMENT)
+SCRATCH = os.path.abspath(os.path.expandvars(_scratch))
+WORK = os.path.join(SCRATCH, "work")
+RESULTS = os.path.join(SCRATCH, "results")
+LOGS = os.path.join(WORK, "logs")
+
+RUNDIR = os.path.join(WORK, "rundir")
+DEMUX_DIR = os.path.join(WORK, "demux")
+FASTQ_DIR = os.path.join(WORK, "fastq")
+COUNT_DIR = os.path.join(WORK, "counts")
+
+# Everything the pipeline writes goes under outputs/; inputs/ is yours and
+# is never written to.
+PUBLISH = os.path.join(str(EXPERIMENT_DIR), "outputs")
+
+BCL_DIR = os.path.expandvars(str(RUN.get("bcl_dir", "") or ""))
+EXISTING_FASTQ = os.path.expandvars(str(RUN.get("fastq_dir", "") or ""))
+DEMUX_ENABLED = bool(BCL_DIR)
+
+BARCODES = exp_path(EXP.get("paths", {}).get("barcodes", "inputs/barcodes.tsv"))
+SAMPLES_TSV = exp_path(EXP.get("paths", {}).get("samples", "inputs/samples.tsv"))
+ANNOTATION = exp_path(EXP.get("paths", {}).get("annotation",
+                                               "inputs/plasmid_annotation.tsv"))
+SAMPLESHEET = exp_path(RUN.get("samplesheet", "inputs/SampleSheet_bclconvert.csv"))
+
+if not DEMUX_ENABLED and not EXISTING_FASTQ:
+    raise WorkflowError(
+        f"{CONFIG_PATH}: set either run.bcl_dir (to demultiplex) or "
+        f"run.fastq_dir (to use FASTQ you already have).\n"
+        f"`bash scripts/inspect_run.sh {EXPERIMENT}` tells you which.")
+
+
+# ---------------------------------------------------------------------------
+# samples
+#
+# Read once at parse time with csv, not pandas. A previous version of this
+# workflow used pandas here, which drags in numpy, and on a login node pip
+# will try to build numpy from source and fail.
+# ---------------------------------------------------------------------------
+samples = _tsv.read_rows(SAMPLES_TSV)
+_tsv.require_columns(samples, ["sample_id", "assay", "biorep", "techrep",
+                               "counts_file"], str(SAMPLES_TSV))
+_tsv.assert_unique(samples, "sample_id", str(SAMPLES_TSV))
+SAMPLES = [s["sample_id"] for s in samples]
+SAMPLE_BY_ID = {s["sample_id"]: s for s in samples}
+
+if DEMUX_ENABLED and SAMPLESHEET and Path(SAMPLESHEET).exists():
+    pass  # validated by rule check_samplesheet before anything expensive runs
+
+wildcard_constraints:
+    sample = "|".join(__import__("re").escape(s) for s in SAMPLES)
+
+
+def fastq_for(sample):
+    """Where Read1 for `sample` lives."""
+    if DEMUX_ENABLED:
+        return os.path.join(FASTQ_DIR, f"{sample}_R1.fastq.gz")
+    import glob as _glob
+    pattern = SAMPLE_BY_ID[sample].get("fastq_r1_glob") or f"{sample}*_R1*.fastq.gz"
+    hits = sorted(_glob.glob(os.path.join(EXISTING_FASTQ, "**", pattern),
+                             recursive=True))
+    if not hits:
+        raise WorkflowError(
+            f"no Read1 FASTQ for {sample!r}\n"
+            f"  dir     {EXISTING_FASTQ}\n  pattern {pattern}\n"
+            f"Check run.fastq_dir, or the fastq_r1_glob column in "
+            f"{SAMPLES_TSV}.")
+    if len(hits) > 1:
+        raise WorkflowError(f"{sample!r} matched {len(hits)} Read1 files: {hits}")
+    return hits[0]
+
+
+def counting_flags():
+    """The counting options, as command-line flags for mpra.counting."""
+    c = COUNTING
+    parts = [
+        f"--mode {c.get('mode', 'strict')}",
+        f"--offset {c.get('offset', 0)}",
+        f"--anchor-window {c.get('anchor_window', 8)}",
+        f"--anchor-mode {c.get('anchor_mode', 'position')}",
+        f"--orientation {c.get('orientation', 'auto')}",
+        f"--mismatches {c.get('max_mismatches', 1)}",
+        f"--polyg-frac {c.get('polyg_frac', 0.875)}",
+        f"--probe-reads {c.get('probe_reads', 200000)}",
+        f"--seq-column {c.get('seq_column', 'barcode_seq')}",
+        f"--qc-sample-every {c.get('qc_sample_every', 50)}",
+    ]
+    if c.get("anchor"):
+        parts.append(f"--anchor {c['anchor']}")
+    return " ".join(parts)
+
+
+PY = f"PYTHONPATH={PIPELINE_DIR} {sys.executable}"
+
+
+# ---------------------------------------------------------------------------
+# targets
+# ---------------------------------------------------------------------------
+rule all:
+    input:
+        os.path.join(PUBLISH, "provenance", "PUBLISHED.txt")
+
+rule qc:
+    """Stop after counting and the QC gate. Read the report before going on."""
+    input:
+        os.path.join(RESULTS, "qc_report.txt")
+
+rule counts:
+    input:
+        os.path.join(RESULTS, "counts_barcode.tsv")
+
+rule bundle:
+    input:
+        os.path.join(RESULTS, f"{EXPERIMENT}_bundle.zip")
+
+
+include: "rules/demux.smk"
+include: "rules/count.smk"
+
+
+# ---------------------------------------------------------------------------
+# publish: only the small final files go to OAK
+# ---------------------------------------------------------------------------
+rule publish:
+    input:
+        bundle = os.path.join(RESULTS, f"{EXPERIMENT}_bundle.zip"),
+        counts = os.path.join(RESULTS, "counts_barcode.tsv"),
+        qc = os.path.join(RESULTS, "qc_summary.tsv"),
+        report = os.path.join(RESULTS, "qc_report.txt"),
+    output:
+        stamp = os.path.join(PUBLISH, "provenance", "PUBLISHED.txt"),
+        bundle = os.path.join(PUBLISH, f"{EXPERIMENT}_bundle.zip"),
+    params:
+        pub = PUBLISH,
+        scratch = SCRATCH,
+        experiment = EXPERIMENT,
+        pipeline = str(PIPELINE_DIR),
+        config_path = str(CONFIG_PATH),
+    log:
+        os.path.join(LOGS, "publish.log")
+    resources:
+        mem_mb = 4000, runtime = 30
+    shell:
+        r"""
+        mkdir -p $(dirname {log}); exec > >(tee {log}) 2>&1
+        mkdir -p {params.pub}/counts {params.pub}/qc {params.pub}/provenance
+
+        # a previous publish may have left provenance read-only
+        chmod -R u+w {params.pub}/provenance 2>/dev/null || true
+
+        cp -v {input.bundle} {output.bundle}
+        cp -v {input.counts} {params.pub}/counts/
+        cp -v {input.qc} {input.report} {params.pub}/qc/
+        cp -v {params.config_path} {params.pub}/provenance/ || true
+
+        {{
+          echo "experiment: {params.experiment}"
+          echo "published_utc: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "published_by: ${{USER:-unknown}} on $(hostname)"
+          echo "scratch_workdir: {params.scratch}"
+          echo "pipeline_dir: {params.pipeline}"
+          echo "git_commit: $(git -C {params.pipeline} rev-parse HEAD 2>/dev/null || echo not-a-git-repo)"
+          echo "git_dirty_files: $(git -C {params.pipeline} status --porcelain 2>/dev/null | wc -l)"
+          echo "snakemake: $(snakemake --version 2>/dev/null || echo unknown)"
+        }} > {output.stamp}
+        cat {output.stamp}
+
+        echo
+        echo "Published to {params.pub}"
+        echo "Open notebooks/01_qc_and_counts.py -- it finds the bundle itself."
+        """
+
+
+onsuccess:
+    print(f"\nDone. Experiment {EXPERIMENT}.")
+    print(f"  scratch : {SCRATCH}")
+    print(f"  oak     : {PUBLISH}")
+
+onerror:
+    print(f"\nFailed. Logs are in {LOGS}")

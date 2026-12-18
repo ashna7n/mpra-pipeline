@@ -11,26 +11,36 @@ directory, so a config can be moved with its data and still work.
 
 from __future__ import annotations
 
-try:
-    import tomllib  # Python >= 3.11, which the pixi env provides
-except ModuleNotFoundError:  # pragma: no cover - older interpreters
-    try:
-        import tomli as tomllib  # type: ignore
-    except ModuleNotFoundError as exc:  # pragma: no cover
-        raise ModuleNotFoundError(
-            "Reading the run config needs tomllib (Python 3.11+) or the "
-            "`tomli` package on older interpreters."
-        ) from exc
-
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from . import _toml
 
 
 # Defaults for every tunable. A run config overrides only what it needs to,
 # which keeps the configs short and makes the pipeline-wide decisions visible
 # in one place rather than scattered across eight scripts.
 DEFAULTS: dict[str, dict[str, Any]] = {
+    # Where the reads are, and how to demultiplex them. Only the cluster
+    # workflow reads this; a local analysis from a bundle ignores it.
+    "run": {
+        "bcl_dir": "",
+        "fastq_dir": "",
+        "samplesheet": "config/SampleSheet_bclconvert.csv",
+        "no_lane_splitting": True,
+        "barcode_mismatches": 1,
+    },
+    # The QC gate applied on the cluster after counting. Counting that
+    # returns zeros does not fail, so these thresholds are the only thing
+    # between a failed extraction and a plausible-looking figure.
+    "gates": {
+        "min_frac_barcode_extracted": 0.80,
+        "min_match_rate": 0.80,
+        "max_frac_polyg_of_extracted": 0.05,
+        "min_frac_barcodes_detected": 0.90,
+        "min_total_reads": 100_000,
+    },
     "counting": {
         # "strict" also requires the downstream constant anchor and drops
         # poly-G reads; "shawn_compat" reproduces the original matcha policy
@@ -43,6 +53,14 @@ DEFAULTS: dict[str, dict[str, Any]] = {
         "polyg_frac": 0.875,
         "max_mismatches": 1,
         "seq_column": "barcode_seq",
+        # position: the barcode is the fixed slice and the anchor only
+        # filters. search: the barcode is taken 5' of the located anchor.
+        "anchor_mode": "position",
+        "orientation": "auto",
+        "offset": 0,
+        "anchor_window": 8,
+        "probe_reads": 200_000,
+        "qc_sample_every": 50,
     },
     "activity": {
         # Technical replicates are pooled by summing raw counts before any
@@ -113,6 +131,8 @@ class RunConfig:
     config_path: Path
     paths: dict[str, Path]
     counting: dict[str, Any]
+    run: dict[str, Any]
+    gates: dict[str, Any]
     activity: dict[str, Any]
     qc: dict[str, Any]
     stats: dict[str, Any]
@@ -148,11 +168,15 @@ def load_config(path: str | Path) -> RunConfig:
     path = Path(path).expanduser().resolve()
     if not path.exists():
         raise FileNotFoundError(f"Run config not found: {path}")
-    with open(path, "rb") as fh:
-        raw = tomllib.load(fh)
+    raw = _toml.load(path)
 
-    if "run_id" not in raw:
-        raise ValueError(f"{path}: config must declare a top-level run_id")
+    # `experiment` is the current spelling; `run_id` is accepted so configs
+    # written before the rename keep working.
+    name = raw.get("experiment") or raw.get("run_id")
+    if not name:
+        raise ValueError(
+            f"{path}: the config must name the experiment. Add a line at the "
+            f'top:  experiment = "MPRA_4"')
 
     base = path.parent
 
@@ -160,19 +184,25 @@ def load_config(path: str | Path) -> RunConfig:
         p = Path(value).expanduser()
         return p if p.is_absolute() else (base / p).resolve()
 
-    paths_in = raw.get("paths", {})
-    required = ["barcodes", "annotation", "samples", "out_dir"]
+    paths_in = dict(raw.get("paths", {}))
+    paths_in.setdefault("out_dir", "outputs/analysis")
+    required = ["barcodes", "samples"]
     missing = [k for k in required if k not in paths_in]
     if missing:
-        raise ValueError(f"{path}: [paths] is missing required keys: {missing}")
-    paths = {k: resolve(v) for k, v in paths_in.items()}
+        raise ValueError(
+            f"{path}: [paths] is missing required key(s) {missing}. "
+            f"barcodes.tsv and samples.tsv are the two tables the pipeline "
+            f"cannot infer.")
+    paths = {k: resolve(v) for k, v in paths_in.items() if v}
     paths["out_dir"].mkdir(parents=True, exist_ok=True)
 
     cfg = RunConfig(
-        run_id=raw["run_id"],
+        run_id=name,
         config_path=path,
         paths=paths,
         counting=_merge(DEFAULTS["counting"], raw.get("counting", {})),
+        run=_merge(DEFAULTS["run"], raw.get("run", {})),
+        gates=_merge(DEFAULTS["gates"], raw.get("gates", {})),
         activity=_merge(DEFAULTS["activity"], raw.get("activity", {})),
         qc=_merge(DEFAULTS["qc"], raw.get("qc", {})),
         stats=_merge(DEFAULTS["stats"], raw.get("stats", {})),
@@ -188,6 +218,10 @@ def _validate(cfg: RunConfig) -> None:
     if cfg.counting["mode"] not in ("strict", "shawn_compat"):
         raise ValueError(f"counting.mode must be 'strict' or 'shawn_compat', "
                          f"got {cfg.counting['mode']!r}")
+    if cfg.counting["anchor_mode"] not in ("position", "search"):
+        raise ValueError("counting.anchor_mode must be 'position' or 'search'")
+    if cfg.counting["orientation"] not in ("auto", "fwd", "rc"):
+        raise ValueError("counting.orientation must be 'auto', 'fwd' or 'rc'")
     if cfg.activity["pool_technical_replicates"] not in ("sum", "mean"):
         raise ValueError("activity.pool_technical_replicates must be 'sum' or 'mean'")
     if cfg.stats["fdr_scope"] not in ("family", "global"):
@@ -214,13 +248,15 @@ def _validate(cfg: RunConfig) -> None:
 def describe(cfg: RunConfig) -> str:
     """Human-readable dump of the decisions this run will apply."""
     lines = [
-        f"run_id              {cfg.run_id}",
+        f"experiment          {cfg.run_id}",
         f"config              {cfg.config_path}",
         f"output              {cfg.out_dir}",
         "",
         "counting",
         f"  mode              {cfg.counting['mode']}",
         f"  barcode length    {cfg.counting['barcode_length']}",
+        f"  orientation       {cfg.counting['orientation']}",
+        f"  anchor mode       {cfg.counting['anchor_mode']}",
         f"  anchor            {cfg.counting['anchor']}"
         f"{'  (not checked in shawn_compat)' if cfg.counting['mode'] != 'strict' else ''}",
         "",

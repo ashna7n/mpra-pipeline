@@ -2,12 +2,7 @@
 # requires-python = ">=3.11"
 # dependencies = [
 #     "marimo",
-#     "altair>=5.4",
-#     "pandas>=2.0",
-#     "numpy>=1.26",
-#     "scipy>=1.11",
-#     "matplotlib>=3.8",
-#     "mpra-pipeline @ git+https://github.com/ashna7n/mpra-pipeline@main",
+#     "mpra-pipeline[notebook] @ git+https://github.com/ashna7n/mpra-pipeline@main",
 # ]
 # ///
 """Part 2 -- assign roles and compare whatever you like.
@@ -60,6 +55,7 @@ def _():
     from mpra import mpranalyze as mpranalyze_mod
     from mpra import synergy as synergy_mod
     from mpra.bundle import open_bundle
+    from mpra import locate as locate_mod
 
     alt.data_transformers.disable_max_rows()
     return (
@@ -67,6 +63,7 @@ def _():
         activity_mod,
         alt,
         compare_mod,
+        locate_mod,
         mo,
         mpranalyze_mod,
         open_bundle,
@@ -95,19 +92,31 @@ def _(mo):
 
 
 @app.cell
-def _(Path, mo):
-    _roots = [Path.cwd(), Path.cwd().parent]
-    _found = sorted({p.resolve() for r in _roots
-                     for p in list(r.glob("runs/*/*bundle*.zip"))
-                     + list(r.glob("results/*/*bundle*.zip"))})
-    _opts = {f"{p.parent.name}/{p.name}": str(p) for p in _found}
+def _(locate_mod, mo):
+    # Bundles are found wherever Oak is mounted, so there is no copy step:
+    # the cluster publishes to Experiments/<NAME>/ and the file appears.
+    _found = locate_mod.find_bundles()
+    _options = {
+        f"{r['experiment']}   ({r['size_kb']:.0f} KB)": r["path"]
+        for r in _found
+    }
 
     bundle_picker = mo.ui.dropdown(
-        options=_opts, value=next(iter(_opts), None), label="Run bundle")
+        options=_options,
+        value=next(iter(_options), None),
+        label="Experiment",
+    )
     bundle_upload = mo.ui.file(
         filetypes=[".zip"], kind="area",
-        label="…or drop a bundle here (use this in molab)")
-    mo.vstack([mo.md("## Load a run"), bundle_picker, bundle_upload])
+        label="…or drop a bundle here (for molab, or a one-off)",
+    )
+    mo.vstack([
+        mo.md("## Load a run"),
+        bundle_picker if _options else mo.callout(
+            mo.md("**No bundle found.**\n\n```\n"
+                  + locate_mod.describe_search() + "\n```"), kind="neutral"),
+        bundle_upload,
+    ])
     return bundle_picker, bundle_upload
 
 

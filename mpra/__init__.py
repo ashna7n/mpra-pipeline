@@ -14,7 +14,7 @@ statistical questions themselves -- lives in a TOML config. The code does
 not know which experiment it is analysing.
 
     from mpra import load_config, activity, contrasts
-    cfg = load_config("config/mpra3.toml")
+    cfg = load_config("Experiments/MPRA_3/experiment.toml")
     act = activity.compute(cfg)
     res = contrasts.run(cfg, act)
 """

@@ -15,12 +15,12 @@
 run_id = "mpra1"
 
 [paths]
-barcodes   = "mpra1/barcodes.tsv"
-annotation = "mpra1/plasmid_annotation.tsv"
-samples    = "mpra1/samples.tsv"
+barcodes   = "mpra1_tables/barcodes.tsv"
+annotation = "mpra1_tables/plasmid_annotation.tsv"
+samples    = "mpra1_tables/samples.tsv"
 counts_dir = "../../mpra3_analysis/data/mpra1_counts"
 fastq_dir  = "../../MPRA_1/Shawn_analysis_v2/fastq"
-out_dir    = "../results/mpra1"
+out_dir    = "../_scratch_results/mpra1"
 
 [counting]
 # shawn_compat reproduces the original matcha counting policy. Use it to

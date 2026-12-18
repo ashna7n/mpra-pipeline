@@ -16,7 +16,7 @@ annotation = "../../mpra3_analysis/config/plasmid_annotation.tsv"
 samples    = "../../mpra3_analysis/config/samples_mpra3.tsv"
 counts_dir = "../../mpra3_analysis/data/mpra3_counts"
 fastq_dir  = "../../mpra3_analysis/data/mpra3_fastq"
-out_dir    = "../results/mpra3"
+out_dir    = "../_scratch_results/mpra3"
 
 [counting]
 # strict adds the downstream constant anchor check and the poly-G filter on

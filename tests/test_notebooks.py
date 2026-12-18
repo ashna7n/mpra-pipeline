@@ -9,7 +9,7 @@ takes through the package produces something different from the CLI path.
 Both are checked here against the real MPRA-3 data.
 
 Run after:
-    python main.py --config config/mpra3.toml --steps activity,stats,bundle
+    mpra --config examples/mpra3.toml --steps activity,stats,bundle
 """
 
 from __future__ import annotations
@@ -55,12 +55,11 @@ def test_bundle_roundtrip_matches_cli():
     from mpra.bundle import open_bundle
 
     bundle_path = next((p for p in [
-        ROOT / "runs" / "mpra3" / "03_bundle.zip",
-        ROOT / "results" / "mpra3" / "mpra3_bundle.zip"] if p.exists()), None)
-    reference = ROOT / "results" / "mpra3" / "activity.tsv"
+        ROOT / "_scratch_results" / "mpra3" / "mpra3_bundle.zip"] if p.exists()), None)
+    reference = ROOT / "_scratch_results" / "mpra3" / "activity.tsv"
     if bundle_path is None or not reference.exists():
         check("inputs present", False,
-              "run `python main.py --config config/mpra3.toml "
+              "run `mpra --config examples/mpra3.toml "
               "--steps activity,bundle` first")
         return
 
@@ -96,8 +95,8 @@ def test_interactive_comparison_matches_declared_contrast():
     print("\ninteractive comparison reproduces the declared contrast")
     from mpra import compare as compare_mod
 
-    act_path = ROOT / "results" / "mpra3" / "activity.tsv"
-    stats_path = ROOT / "results" / "mpra3" / "statistics.tsv"
+    act_path = ROOT / "_scratch_results" / "mpra3" / "activity.tsv"
+    stats_path = ROOT / "_scratch_results" / "mpra3" / "statistics.tsv"
     if not act_path.exists() or not stats_path.exists():
         check("inputs present", False, "run the activity and stats steps first")
         return
@@ -108,7 +107,7 @@ def test_interactive_comparison_matches_declared_contrast():
     from mpra import contrasts as contrasts_mod
     from mpra.config import load_config
 
-    cfg = load_config(ROOT / "config" / "mpra3.toml")
+    cfg = load_config(ROOT / "examples" / "mpra3.toml")
     act = pd.read_csv(act_path, sep="\t")
     declared = contrasts_mod.run(cfg, act)
     screen = declared[declared.contrast == "silencer_screen"]
@@ -154,7 +153,7 @@ def test_aggregation_changes_what_it_should():
     print("\naggregation behaves as documented")
     from mpra import compare as compare_mod
 
-    act_path = ROOT / "results" / "mpra3" / "activity.tsv"
+    act_path = ROOT / "_scratch_results" / "mpra3" / "activity.tsv"
     if not act_path.exists():
         check("inputs present", False, "run the activity step first")
         return
@@ -187,7 +186,7 @@ def test_pairing_detection():
     print("\npairing detection")
     from mpra import compare as compare_mod
 
-    act_path = ROOT / "results" / "mpra3" / "activity.tsv"
+    act_path = ROOT / "_scratch_results" / "mpra3" / "activity.tsv"
     if not act_path.exists():
         check("inputs present", False, "run the activity step first")
         return
@@ -216,7 +215,7 @@ def test_mpranalyze_degrades_cleanly():
           isinstance(status.message, str) and len(status.message) > 20,
           "available" if status.ok else "not installed (expected here)")
 
-    act_path = ROOT / "results" / "mpra3" / "activity.tsv"
+    act_path = ROOT / "_scratch_results" / "mpra3" / "activity.tsv"
     if not act_path.exists():
         return
     act = pd.read_csv(act_path, sep="\t")

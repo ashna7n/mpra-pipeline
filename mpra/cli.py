@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Pipeline driver.
 
-    mpra --config config/mpra3.toml --steps all
-    python main.py --config config/mpra3.toml --steps activity,stats,figures
-    python main.py --config config/mpra1.toml --show-config
+    mpra init MPRA_4                    create an experiment
+    mpra list                           show experiments found
+    mpra find                           show bundles found
+    mpra --config <experiment.toml> --steps all
+    mpra --config Experiments/MPRA_3/experiment.toml --steps activity,stats
+    mpra --config Experiments/MPRA_3/experiment.toml --show-config
 
 Steps run in dependency order regardless of the order given on the command
 line. Each step reads what the previous one wrote, so a step can be rerun on
@@ -13,6 +16,7 @@ its own without redoing the ones before it.
 from __future__ import annotations
 
 import argparse
+import sys
 import time
 from pathlib import Path
 
@@ -44,6 +48,17 @@ def _load_activity(cfg):
 
 
 def main(argv=None) -> int:
+    # `mpra init` and `mpra list` manage experiments; everything else is
+    # the analysis driver. Dispatched before argparse so the two keep
+    # their own, much shorter, option sets.
+    args_in = list(sys.argv[1:] if argv is None else argv)
+    if args_in and args_in[0] in ("init", "list", "migrate"):
+        from .scaffold import main as scaffold_main
+        return scaffold_main(args_in)
+    if args_in and args_in[0] == "find":
+        from .locate import main as locate_main
+        return locate_main(args_in[1:])
+
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--config", required=True, help="run TOML (see config/)")
@@ -62,7 +77,7 @@ def main(argv=None) -> int:
                     help="free-text note recorded in the bundle manifest")
     ap.add_argument("--show-config", action="store_true",
                     help="print the resolved configuration and exit")
-    args = ap.parse_args(argv)
+    args = ap.parse_args(args_in)
 
     cfg = load_config(args.config)
 

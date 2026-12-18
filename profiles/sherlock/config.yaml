@@ -1,0 +1,63 @@
+# Snakemake 8 SLURM profile for Sherlock.
+#
+# Requires the executor plugin:  pip install snakemake-executor-plugin-slurm
+# scripts/env_sherlock.sh installs it into a venv for you.
+
+executor: slurm
+jobs: 32
+latency-wait: 60          # Oak and scratch are networked; files can lag
+retries: 2                # absorbs preemption on `owners`
+keep-going: true
+printshellcmds: true
+rerun-incomplete: true
+
+# use-conda is OFF, deliberately.
+#
+# The rules carry no conda: directives, and this setup gets its tools from
+# Lmod modules plus a small pip venv instead. Passing --use-conda without a
+# conda or mamba binary on PATH is a hard error, which is how this bit the
+# lab last time. If you do build a conda environment, turn it back on.
+use-conda: false
+
+default-resources:
+  slurm_account: "engreitz"
+  # The lab's own nodes: not preemptible and usually with idle capacity.
+  # `normal` is public and has been observed with zero idle nodes and
+  # ~54,000 cores queued, leaving jobs in PENDING(Priority) indefinitely.
+  # Fall back to "owners" if engreitz is ever saturated -- far more nodes,
+  # but preemptible, which `retries: 2` above is there to absorb.
+  # Check occupancy with:  sh_part
+  slurm_partition: "engreitz"
+  mem_mb: 8000
+  runtime: 60             # minutes
+  tasks: 1
+  cpus_per_task: 1
+
+# Over-requesting is not free: SLURM makes you wait in the queue for
+# resources you never use. These are sized close to the measured need with
+# roughly 3x headroom. Raise `demux` runtime for a high-output flowcell or
+# a longer read; a 34-cycle amplicon run is small.
+set-resources:
+  stage_run:
+    runtime: 120
+    mem_mb: 4000
+  demux:
+    runtime: 240
+    mem_mb: 24000
+    cpus_per_task: 8
+  count:
+    runtime: 60           # ~25 s per library observed on one core
+    mem_mb: 4000
+  aggregate:
+    runtime: 30
+    mem_mb: 8000
+  make_bundle:
+    runtime: 20
+    mem_mb: 4000
+  publish:
+    runtime: 30
+    mem_mb: 4000
+
+set-threads:
+  demux: 8
+  count: 1

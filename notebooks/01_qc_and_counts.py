@@ -2,12 +2,7 @@
 # requires-python = ">=3.11"
 # dependencies = [
 #     "marimo",
-#     "altair>=5.4",
-#     "pandas>=2.0",
-#     "numpy>=1.26",
-#     "scipy>=1.11",
-#     "matplotlib>=3.8",
-#     "mpra-pipeline @ git+https://github.com/ashna7n/mpra-pipeline@main",
+#     "mpra-pipeline[notebook] @ git+https://github.com/ashna7n/mpra-pipeline@main",
 # ]
 # ///
 """Part 1 -- quality control and counts. Invariant: no choices to make here.
@@ -68,12 +63,14 @@ def _():
     from mpra import activity as activity_mod
     from mpra import qc as qc_mod
     from mpra.bundle import open_bundle
+    from mpra import locate as locate_mod
 
     alt.data_transformers.disable_max_rows()
     return (
         Path,
         activity_mod,
         alt,
+        locate_mod,
         mo,
         np,
         open_bundle,
@@ -102,28 +99,29 @@ def _(mo):
 
 
 @app.cell
-def _(Path, mo):
-    # Look for bundles shipped with the repo, so the common case needs no
-    # clicking. runs/<run_id>/03_bundle.zip is where scripts/pull.sh puts them.
-    _roots = [Path.cwd(), Path.cwd().parent]
-    _found = sorted({p.resolve() for r in _roots
-                     for p in list(r.glob("runs/*/*bundle*.zip"))
-                     + list(r.glob("results/*/*bundle*.zip"))})
-    local_bundles = {f"{p.parent.name}/{p.name}": str(p) for p in _found}
+def _(locate_mod, mo):
+    # Bundles are found wherever Oak is mounted, so there is no copy step:
+    # the cluster publishes to Experiments/<NAME>/ and the file appears.
+    _found = locate_mod.find_bundles()
+    _options = {
+        f"{r['experiment']}   ({r['size_kb']:.0f} KB)": r["path"]
+        for r in _found
+    }
 
     bundle_picker = mo.ui.dropdown(
-        options=local_bundles,
-        value=next(iter(local_bundles), None),
-        label="Bundle found on this machine",
+        options=_options,
+        value=next(iter(_options), None),
+        label="Experiment",
     )
     bundle_upload = mo.ui.file(
         filetypes=[".zip"], kind="area",
-        label="…or drop a bundle here (use this in molab)",
+        label="…or drop a bundle here (for molab, or a one-off)",
     )
     mo.vstack([
         mo.md("## Load a run"),
-        bundle_picker if local_bundles else mo.md(
-            "*No bundle found next to this notebook — upload one below.*"),
+        bundle_picker if _options else mo.callout(
+            mo.md("**No bundle found.**\n\n```\n"
+                  + locate_mod.describe_search() + "\n```"), kind="neutral"),
         bundle_upload,
     ])
     return bundle_picker, bundle_upload
@@ -150,8 +148,7 @@ def _(Path, bundle_picker, bundle_upload, mo, open_bundle, tempfile):
             Pick one above, or produce one with
 
             ```
-            RUN_ID=mpra3 RUN_CONFIG=config/mpra3.toml sbatch sherlock/02_count.sbatch
-            scripts/pull.sh mpra3
+            bash scripts/run_sherlock.sh MPRA_3
             ```
             ///
             """
@@ -270,12 +267,16 @@ def _(bundle, lowest_q, mo, np, rq):
             _notes.append(f"One library has only {_lens:.0%} of reads at its "
                           f"modal length — check for trimming or adapter "
                           f"read-through.")
-    _stats = bundle.read_stats
-    if not _stats.empty and "total_reads" in _stats:
-        _m = (_stats.get("reads_matched_exact", 0)
-              + _stats.get("reads_matched_1mm", 0)) / _stats.total_reads
-        if _m.min() < 0.8:
-            _notes.append(f"Lowest barcode match rate is {_m.min():.1%}.")
+    _s = bundle.qc_summary
+    if not _s.empty:
+        if "match_rate" in _s and _s.match_rate.min() < 0.8:
+            _notes.append(f"Lowest barcode match rate is "
+                          f"{_s.match_rate.min():.1%}.")
+        _orients = sorted({o for o in _s.get("orientation_used", []) if o})
+        if len(_orients) > 1:
+            _notes.append(f"Libraries disagree on barcode orientation "
+                          f"({_orients}). One set is reading the opposite "
+                          f"strand, so their counts are not comparable.")
 
     mo.callout(
         mo.md("**Nothing flagged in the read-level metrics.**")
@@ -300,23 +301,36 @@ def _(mo):
 
 @app.cell
 def _(bundle, mo):
-    _s = bundle.read_stats
-    mo.stop(_s.empty, mo.md("*No read-level counting statistics in this bundle.*"))
-    _cols = [c for c in ("reads_matched_exact", "reads_matched_1mm",
-                         "reads_unmatched", "reads_ambiguous_1mm",
-                         "reads_anchor_missing", "reads_polyg",
-                         "reads_too_short") if c in _s.columns]
+    # The cluster already wrote this in words. Showing it here means the
+    # number you plot and the number the gate checked are the same number.
+    mo.accordion({
+        "QC report written on the cluster":
+            mo.md(f"```\n{bundle.qc_report}\n```") if bundle.qc_report
+            else mo.md("*This bundle predates the cluster QC report.*")
+    })
+    return
+
+
+@app.cell
+def _(bundle, mo):
+    _s = bundle.qc_summary
+    mo.stop(_s.empty, mo.md("*No counting QC in this bundle.*"))
+    _cols = [c for c in ("reads_matched", "reads_unmatched",
+                         "reads_ambiguous_1mm", "reads_anchor_missing",
+                         "reads_polyg") if c in _s.columns]
     fate = _s.melt(id_vars=["sample_id", "assay"], value_vars=_cols,
                    var_name="fate", value_name="reads")
     fate["fate"] = fate.fate.str.replace("reads_", "", regex=False)
     fate["frac"] = fate.reads / fate.groupby("sample_id").reads.transform("sum")
-    mo.ui.table(
-        _s.assign(match_rate=lambda d: (
-            d.get("reads_matched_exact", 0) + d.get("reads_matched_1mm", 0))
-            / d.total_reads)[["sample_id", "assay", "biorep", "techrep",
-                              "total_reads", "match_rate"]].round(4),
-        selection=None, page_size=15, label="Read fate per library",
-    )
+
+    _show = [c for c in ("sample_id", "assay", "biorep", "techrep",
+                         "total_reads", "frac_barcode_extracted", "match_rate",
+                         "frac_polyg_of_extracted", "barcodes_detected",
+                         "barcodes_designed", "orientation_used",
+                         "frac_hit_fwd", "frac_hit_rc") if c in _s.columns]
+    mo.ui.table(_s[_show].round(4), selection=None, page_size=15,
+                label="Per library. orientation_used is the strand the probe "
+                      "chose; frac_hit_fwd and frac_hit_rc are what it saw.")
     return (fate,)
 
 
