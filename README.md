@@ -462,6 +462,14 @@ reasoning drove the other cluster choices, all taken from your own notes:
 
 - **`use-conda: false`.** Passing `--use-conda` without a conda binary on
   PATH is a hard error. Tools come from Lmod modules plus a pip venv.
+- **No Snakemake SLURM executor plugin.** It requires `numpy>=2.4.5`, and
+  every numpy from 2.3 onward ships cp312 wheels tagged `manylinux_2_27`
+  or newer, which Sherlock's glibc predates — so pip falls back to the
+  source tarball and the system assembler rejects `endbr64`. The stdlib-only
+  rule was being defeated by the orchestrator itself. Instead one sbatch
+  job runs Snakemake with `--cores`, which for a 43-second workload is
+  faster anyway. `snakemake-executor-plugin-cluster-generic` is the escape
+  hatch if per-rule submission is ever wanted; it has no numpy dependency.
 - **`slurm_partition: engreitz`.** The lab's own 9 nodes, not preemptible.
   `normal` has been observed with zero idle nodes and ~54,000 cores
   queued, leaving jobs in PENDING indefinitely. Fall back to `owners` if

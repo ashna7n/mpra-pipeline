@@ -1,42 +1,50 @@
-# Snakemake 8 SLURM profile for Sherlock.
+# Snakemake profile for Sherlock.
 #
-# Requires the executor plugin:  pip install snakemake-executor-plugin-slurm
-# scripts/env_sherlock.sh installs it into a venv for you.
+# There is no `executor:` here on purpose. scripts/run_sherlock.sh submits
+# ONE sbatch job that runs Snakemake with --cores, and the rules run as
+# parallel local processes inside it.
+#
+# The alternative, Snakemake's SLURM executor submitting a job per rule,
+# needs snakemake-executor-plugin-slurm. That plugin requires numpy>=2.4.5;
+# every numpy from 2.3 onward ships cp312 wheels tagged manylinux_2_27 or
+# newer; Sherlock's glibc is older; so pip falls back to the numpy source
+# tarball and the system assembler rejects `endbr64`. It cannot be
+# installed here without a toolchain fight.
+#
+# Losing it costs nothing for this workload. Counting 148M reads across 13
+# libraries takes 43 seconds on four cores, so per-rule submission would
+# spend longer queueing than computing. Demultiplexing is one long rule
+# either way.
+#
+# If you ever do want per-rule submission -- a much bigger run, or rules
+# with wildly different resource needs -- use the generic executor, which
+# has no numpy dependency:
+#
+#   pip install snakemake-executor-plugin-cluster-generic
+#   executor: cluster-generic
+#   cluster-generic-submit-cmd: >-
+#     sbatch --account=engreitz --partition=engreitz
+#     --cpus-per-task={threads} --mem={resources.mem_mb}
+#     --time={resources.runtime} --parsable
 
-executor: slurm
-jobs: 32
 latency-wait: 60          # Oak and scratch are networked; files can lag
-retries: 2                # absorbs preemption on `owners`
+retries: 1
 keep-going: true
 printshellcmds: true
 rerun-incomplete: true
 
-# use-conda is OFF, deliberately.
-#
-# The rules carry no conda: directives, and this setup gets its tools from
-# Lmod modules plus a small pip venv instead. Passing --use-conda without a
-# conda or mamba binary on PATH is a hard error, which is how this bit the
-# lab last time. If you do build a conda environment, turn it back on.
+# use-conda is OFF, deliberately. The rules carry no conda: directives, and
+# this setup gets its tools from Lmod modules plus a small pip venv.
+# Passing --use-conda without a conda or mamba binary on PATH is a hard
+# error, which is how this bit the lab before.
 use-conda: false
 
+# Per-rule resources still matter: Snakemake uses them to decide how many
+# rules to run at once against the cores and memory it was given.
 default-resources:
-  slurm_account: "engreitz"
-  # The lab's own nodes: not preemptible and usually with idle capacity.
-  # `normal` is public and has been observed with zero idle nodes and
-  # ~54,000 cores queued, leaving jobs in PENDING(Priority) indefinitely.
-  # Fall back to "owners" if engreitz is ever saturated -- far more nodes,
-  # but preemptible, which `retries: 2` above is there to absorb.
-  # Check occupancy with:  sh_part
-  slurm_partition: "engreitz"
-  mem_mb: 8000
+  mem_mb: 4000
   runtime: 60             # minutes
-  tasks: 1
-  cpus_per_task: 1
 
-# Over-requesting is not free: SLURM makes you wait in the queue for
-# resources you never use. These are sized close to the measured need with
-# roughly 3x headroom. Raise `demux` runtime for a high-output flowcell or
-# a longer read; a 34-cycle amplicon run is small.
 set-resources:
   stage_run:
     runtime: 120
@@ -44,7 +52,6 @@ set-resources:
   demux:
     runtime: 240
     mem_mb: 24000
-    cpus_per_task: 8
   count:
     runtime: 60           # ~25 s per library observed on one core
     mem_mb: 4000

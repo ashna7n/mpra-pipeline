@@ -212,8 +212,18 @@ If it says PASS:
 bash scripts/run_sherlock.sh MPRA_4             # the rest, then publish
 ```
 
-For scale: 148M reads across 13 libraries took 43 seconds on four cores,
-one SLURM job per library.
+This submits **one** SLURM job that runs the whole workflow with
+`--cores 16`; the counting rules run as parallel processes inside it. For
+scale, 148M reads across 13 libraries takes 43 seconds on four cores, so
+submitting one job per rule would spend longer queueing than computing.
+
+Resources for that job default to 16 cores, 32 GB and 4 hours, and are
+overridable: `MPRA_CPUS=32 MPRA_TIME=12:00:00 bash scripts/run_sherlock.sh
+MPRA_4`. Demultiplexing from BCL is the long pole; give it more time if
+you do it.
+
+`--dry-run`, `--unlock` and `--local` all run in your current shell rather
+than submitting, since waiting in a queue to read a plan helps nobody.
 
 Large files stay on `$SCRATCH` and are purged after about 90 days. Oak
 keeps only the small permanent things, which is what ends up in
@@ -248,8 +258,23 @@ Oak is mounted, so the bundle is already there. Nothing to copy.
 
 ```bash
 cd ~/Claude/projects/MPRA_Projects/mpra_pipeline
-marimo edit notebooks/01_qc_and_counts.py
+pixi run nb1
 ```
+
+It will print a URL and then sit there:
+
+```
+   ➜  URL: http://localhost:2718?access_token=...
+```
+
+That is marimo running, not marimo hung. **Open the URL in your browser**
+— the notebook lives there, and the terminal stays occupied serving it
+until you press Ctrl-C.
+
+You may also see *"This notebook has inlined package dependencies.
+Consider installing uv…"*. Ignore it. Pixi has already installed
+everything; that message is marimo noticing the dependency header and
+offering to build a throwaway environment you do not need.
 
 **Notebook 1 is fixed.** Reads in, QC and counts out, no decisions to
 make, so two experiments put through it are directly comparable. Read
@@ -337,6 +362,20 @@ Python is too old. `pixi install` fetches its own 3.12 and ignores it.
 
 **`snakemake: command not found`** (on Sherlock) —
 `source scripts/env_sherlock.sh`.
+
+**marimo prints a URL and seems to hang** — it is serving the notebook.
+Open the URL. Ctrl-C when you are done.
+
+**numpy tries to compile on Sherlock and fails on `endbr64`** — this
+should no longer happen. If it does, something pulled in
+`snakemake-executor-plugin-slurm`, which requires `numpy>=2.4.5`, and no
+numpy that new has a wheel for Sherlock's glibc. Install with
+`pip install --only-binary numpy,pandas,scipy "snakemake>=8"`, which fails
+fast instead of compiling for ten minutes.
+
+**`SLURM_JOBID: unbound variable` after sourcing a script** — was a bug in
+`env_sherlock.sh`, which used to `set -u` and leave it set in your shell.
+Fixed. If you hit it in another shell, `set +u` clears it.
 
 **`Directory cannot be locked`** — a previous run was killed:
 `bash scripts/run_sherlock.sh <NAME> --unlock`.

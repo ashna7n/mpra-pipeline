@@ -2,7 +2,20 @@
 # requires-python = ">=3.11"
 # dependencies = [
 #     "marimo",
-#     "mpra-pipeline[notebook] @ git+https://github.com/ashna7n/mpra-pipeline@main",
+#     "altair>=5.4",
+#     "pandas>=2.0",
+#     "numpy>=1.26",
+#     "scipy>=1.11",
+#     "matplotlib>=3.8",
+#     # The mpra package itself is NOT listed. Run this notebook from a
+#     # clone (pixi run nb1, or marimo edit) and it finds the package in the
+#     # parent directory by itself.
+#     #
+#     # To run it in molab instead, push the repo to GitHub, make it public,
+#     # and add this line:
+#     #   "mpra-pipeline @ git+https://github.com/<you>/mpra-pipeline@main",
+#     # Until then that line would point at a repo that does not exist, and
+#     # any tool honouring this header (uv, molab) would fail on it.
 # ]
 # ///
 """Part 1 -- quality control and counts. Invariant: no choices to make here.

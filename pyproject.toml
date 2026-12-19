@@ -40,7 +40,7 @@ notebook = [
     "altair>=5.4",
 ]
 # The orchestrator for the cluster half. Pure-Python wheels only.
-cluster = ["snakemake>=8", "snakemake-executor-plugin-slurm"]
+cluster = ["snakemake>=8"]   # NOT the slurm executor plugin: it needs numpy
 dev = ["mpra-pipeline[analysis]", "pytest>=8.0"]
 
 [project.urls]

@@ -3,21 +3,17 @@
 #
 #   source scripts/env_sherlock.sh
 #
-# Deliberately NOT conda. The pipeline's cluster half is stdlib-only, so
-# all it needs is a Python 3.11+ interpreter and Snakemake. Conda on a
-# login node is slow at best, and `--use-conda` without a conda binary on
-# PATH is a hard error -- which is how this bit the lab last time.
+# Deliberately NOT conda, and deliberately NOT the Snakemake SLURM executor
+# plugin. See the two notes below -- both are things that have already
+# failed here once.
 #
-# What this does:
-#   1. loads Lmod modules for python and the demultiplexer
-#   2. creates ~/.venvs/mpra on first use and installs snakemake into it
-#   3. reports what is and is not available, rather than failing later
-#
-# Safe to source repeatedly.
+# Safe to source repeatedly, and safe to source into an interactive shell:
+# it sets no shell options that would outlive it.
 
-# Not `set -e`: this file is sourced, and killing the user's shell on a
-# missing optional module would be rude.
-set -uo pipefail
+# No `set -e` or `set -u`. This file is sourced, so those options persist in
+# your interactive shell afterwards -- and with `set -u` anything that later
+# reads an unset variable (SLURM_JOBID in Sherlock's own prompt, for one)
+# kills the shell with "unbound variable".
 
 MPRA_VENV="${MPRA_VENV:-$HOME/.venvs/mpra}"
 MPRA_PY_MODULE="${MPRA_PY_MODULE:-python/3.12.1}"
@@ -29,7 +25,6 @@ printf '\n== MPRA environment ==\n'
 
 # ---- 1. modules ----------------------------------------------------------
 if _have module || _have ml; then
-    # Python first: everything else is layered on it.
     module load "$MPRA_PY_MODULE" 2>/dev/null \
         || module load python/3.12 2>/dev/null \
         || module load python/3.11 2>/dev/null \
@@ -49,8 +44,8 @@ if _have python3; then
     if python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3,11) else 1)'; then
         PY_OK=1
     else
-        _say "python3 is $(python3 -V 2>&1 | cut -d' ' -f2), but Snakemake 8"
-        _say "and the config loader (tomllib) need 3.11 or newer."
+        _say "python3 is $(python3 -V 2>&1 | cut -d' ' -f2), but Snakemake and"
+        _say "the config loader (tomllib) need 3.11 or newer."
         _say "Try: ml spider python   and set MPRA_PY_MODULE accordingly."
     fi
 else
@@ -67,12 +62,27 @@ if [ "$PY_OK" = "1" ]; then
     [ -f "$MPRA_VENV/bin/activate" ] && source "$MPRA_VENV/bin/activate"
 
     if ! _have snakemake; then
-        _say "installing snakemake into the venv"
-        # --no-cache-dir keeps $HOME quota down; these are pure-Python
-        # wheels, so nothing gets compiled here.
+        _say "installing snakemake into the venv (first time only)"
         pip install --quiet --no-cache-dir --upgrade pip
+        # Just snakemake. NOT snakemake-executor-plugin-slurm:
+        #
+        #   that plugin requires numpy>=2.4.5, every numpy from 2.3 onward
+        #   ships cp312 wheels tagged manylinux_2_27 or newer, Sherlock's
+        #   glibc is older than that, so pip falls back to the numpy source
+        #   tarball -- and the system assembler rejects `endbr64`, so the
+        #   build dies after several minutes of compiling.
+        #
+        # We do not need it. scripts/run_sherlock.sh submits one sbatch job
+        # that runs snakemake with --cores, and the rules run as parallel
+        # local processes inside it. For a workload that counts 148M reads
+        # in under a minute, per-rule submission buys nothing.
+        #
+        # --only-binary on the heavy packages means that if something ever
+        # does pull them in, pip says so immediately instead of compiling
+        # for ten minutes and then failing.
         pip install --quiet --no-cache-dir \
-            "snakemake>=8" snakemake-executor-plugin-slurm \
+            --only-binary numpy,pandas,scipy,pyarrow \
+            "snakemake>=8" \
             || _say "snakemake install failed -- see the output above"
     fi
 fi
@@ -89,13 +99,20 @@ for tool in bcl-convert bcl2fastq rsync sbatch; do
     fi
 done
 
+# Worth knowing, because it decides which binary wheels can be installed
+# at all. Anything needing a newer glibc than this has to be compiled.
+if _have ldd; then
+    printf '  %-22s %s\n' "glibc" "$(ldd --version 2>/dev/null | head -1 | awk '{print $NF}')"
+fi
+
 # The pipeline's cluster half must import with nothing but the stdlib.
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-if PYTHONPATH="$HERE" python3 -c 'import mpra.counting, mpra.aggregate, mpra.bundle' 2>/dev/null; then
+_HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if PYTHONPATH="$_HERE" python3 -c 'import mpra.counting, mpra.aggregate, mpra.bundle' 2>/dev/null; then
     printf '  %-22s %s\n' "mpra (stdlib core)" "imports cleanly"
 else
-    printf '  %-22s %s\n' "mpra (stdlib core)" "IMPORT FAILED from $HERE"
+    printf '  %-22s %s\n' "mpra (stdlib core)" "IMPORT FAILED from $_HERE"
 fi
+unset _HERE
 
 cat <<EOF
 
