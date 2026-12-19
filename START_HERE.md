@@ -50,6 +50,8 @@ bundles and results.
 
 ## 0.2 Set up Sherlock
 
+Once the GitHub repo exists:
+
 ```bash
 ssh <your-sunetid>@login.sherlock.stanford.edu
 
@@ -59,6 +61,18 @@ git clone https://github.com/<your-username>/mpra-pipeline.git Main_Scripts
 cd Main_Scripts
 source scripts/env_sherlock.sh
 ```
+
+Before it exists, copy from your Mac instead:
+
+```bash
+bash scripts/sync_to_sherlock.sh         # shows what would change
+bash scripts/sync_to_sherlock.sh --go    # copies
+```
+
+It mirrors the code and excludes `Experiments/`, results, scratch and
+`.git`, so nothing the pipeline produced on Oak can be overwritten. Use
+the same two commands whenever the code changes; once the repo is up,
+`git push` here and `git pull` there replaces it.
 
 That last line loads the Python module, makes `~/.venvs/mpra` the first
 time, installs Snakemake into it, and then prints a table of what it
@@ -338,6 +352,7 @@ of these.
 | `mpra init <NAME>` | create an experiment folder |
 | `mpra list` | experiments found |
 | `mpra find` | bundles found, and where it looked (`pixi run find`) |
+| `bash scripts/sync_to_sherlock.sh --go` | copy the code to Sherlock (until GitHub exists) |
 | `bash scripts/inspect_run.sh <NAME>` | read-only recon before running |
 | `bash scripts/run_sherlock.sh <NAME> --dry-run` | the plan |
 | `bash scripts/run_sherlock.sh <NAME> qc` | count, stop at the QC gate |
