@@ -58,3 +58,50 @@ packages = ["mpra"]
 [tool.hatch.build.targets.sdist]
 include = ["mpra", "config", "templates", "notebooks", "workflow",
            "profiles", "scripts", "tests", "R", "README.md", "START_HERE.md"]
+
+# ---------------------------------------------------------------------------
+# Pixi
+#
+# These tables let `pixi install` build the environment on a Mac that has no
+# usable pip. Pixi reads requires-python above to pick the interpreter, turns
+# [project.optional-dependencies] into features, and installs this package
+# itself in editable mode.
+#
+# They live here rather than in a separate pixi.toml so there is still one
+# manifest. [tool.*] tables are ignored by pip and by the build backend.
+# ---------------------------------------------------------------------------
+[tool.pixi.workspace]
+channels = ["conda-forge"]
+platforms = ["osx-arm64", "linux-64"]
+
+[tool.pixi.dependencies]
+# Conda-side only. Everything Python comes from the tables above.
+python = "3.12.*"
+
+[tool.pixi.pypi-dependencies]
+mpra-pipeline = { path = ".", editable = true }
+
+[tool.pixi.environments]
+# The default environment carries everything needed to analyse and to run
+# the notebooks. `pixi run nb1` then just works.
+default = { features = ["analysis", "notebook"], solve-group = "default" }
+# Sherlock: the orchestrator and nothing that compiles from source.
+cluster = { features = ["cluster"], solve-group = "default" }
+
+# One sub-table per task: an inline table may not span lines in TOML 1.0,
+# and pip's parser enforces that even where others are lenient.
+[tool.pixi.tasks.nb1]
+cmd = "marimo edit notebooks/01_qc_and_counts.py"
+description = "Part 1: QC and counts"
+
+[tool.pixi.tasks.nb2]
+cmd = "marimo edit notebooks/02_compare.py"
+description = "Part 2: labelling and comparisons"
+
+[tool.pixi.tasks.find]
+cmd = "python -m mpra.locate"
+description = "list the run bundles it can see"
+
+[tool.pixi.tasks.test]
+cmd = "python tests/test_stats.py && python tests/test_cluster_imports.py"
+description = "the fast test suites"

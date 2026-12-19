@@ -22,8 +22,10 @@ The code is on your Mac at `~/Claude/projects/MPRA_Projects/mpra_pipeline`
 and is already a git repository with everything committed. It needs to be
 on GitHub so Sherlock and molab can both get it.
 
-Make an empty **public** repo called `mpra-pipeline` on github.com — no
-README, no .gitignore, no licence, because this already has them. Then:
+Make an empty repo called `mpra-pipeline` on github.com. Do not tick
+"Add a README" or "Add .gitignore" — this already has both. Leave the
+licence dropdown on **None** for now; see the note at the end of this
+file. Then:
 
 ```bash
 cd ~/Claude/projects/MPRA_Projects/mpra_pipeline
@@ -36,8 +38,15 @@ If your GitHub username is not `ashna7n`, change it in two places:
 `pyproject.toml` (the `[project.urls]` block) and the header of each file
 in `notebooks/`.
 
-Public is fine and normal for analysis code. No data goes in: the
-`.gitignore` already excludes FASTQ, counts, bundles and results.
+**Public or private?** Private is the reversible choice: you can open it
+with one click later, whereas making a public repo private does not undo
+anything already cloned or indexed. The only thing public buys you is
+molab — the notebooks install this package from a public git URL, and a
+private repo would need a token. Everything else, including both
+notebooks, works the same either way. Start private if you are unsure.
+
+No data goes in either way: `.gitignore` already excludes FASTQ, counts,
+bundles and results.
 
 ## 0.2 Set up Sherlock
 
@@ -71,10 +80,53 @@ Stanford VPN. Log in as `<sunetid>@stanford.edu`.
 
 ## 0.4 Set up your Mac
 
+**Use pixi.** You already have it — it is what runs `mpra3_analysis` — and
+it avoids both of the things that bite here.
+
 ```bash
 cd ~/Claude/projects/MPRA_Projects/mpra_pipeline
-pip install -e '.[notebook]'
+pixi install
 ```
+
+That reads `pyproject.toml`, fetches its own Python 3.12, installs
+everything including marimo, and installs this package in editable mode so
+your edits take effect without reinstalling. Then:
+
+```bash
+pixi run nb1      # Part 1: QC and counts
+pixi run nb2      # Part 2: labelling and comparisons
+pixi run find     # which bundles it can see
+pixi shell        # a shell with `mpra`, `marimo` and `python` on PATH
+```
+
+<details>
+<summary>Why not <code>pip install -e</code>?</summary>
+
+Two reasons, both of which will stop you.
+
+**`pip` is not a command on macOS.** There is `pip3`, or more reliably
+`python3 -m pip`. Plain `pip` gives `bash: command not found`.
+
+**Your `python3` may be too old.** This package needs 3.11 or newer
+(`tomllib`, and Snakemake 8 on the cluster side). macOS ships whatever
+Xcode's command line tools provide, which on many machines is 3.9. pip
+then refuses outright:
+
+```
+ERROR: Package 'mpra-pipeline' requires a different Python: 3.9.6 not in '>=3.11'
+```
+
+Pixi sidesteps both: it reads `requires-python` and installs a matching
+interpreter in the project folder, touching nothing system-wide.
+
+If you would rather not use pixi, check first and then install:
+
+```bash
+python3 --version                       # must be 3.11 or newer
+python3 -m pip install -e '.[notebook]'
+```
+
+</details>
 
 Then tell it where Oak landed. Check what the mount is called in Finder,
 then:
@@ -260,15 +312,16 @@ of these.
 |---|---|
 | `mpra init <NAME>` | create an experiment folder |
 | `mpra list` | experiments found |
-| `mpra find` | bundles found, and where it looked |
+| `mpra find` | bundles found, and where it looked (`pixi run find`) |
 | `bash scripts/inspect_run.sh <NAME>` | read-only recon before running |
 | `bash scripts/run_sherlock.sh <NAME> --dry-run` | the plan |
 | `bash scripts/run_sherlock.sh <NAME> qc` | count, stop at the QC gate |
 | `bash scripts/run_sherlock.sh <NAME>` | everything, then publish |
 | `bash scripts/run_sherlock.sh <NAME> --local` | run here instead of via SLURM |
 | `bash scripts/run_sherlock.sh <NAME> --unlock` | after a killed run |
-| `marimo edit notebooks/01_qc_and_counts.py` | QC and counts |
-| `marimo edit notebooks/02_compare.py` | labelling and comparisons |
+| `pixi run nb1` | QC and counts (or `marimo edit notebooks/01_qc_and_counts.py`) |
+| `pixi run nb2` | labelling and comparisons |
+| `pixi shell` | a shell with `mpra` and `marimo` on PATH |
 | `mpra --config <experiment.toml> --steps all` | the whole analysis without notebooks |
 | `python tests/test_stats.py` | and the other three suites in `tests/` |
 
@@ -276,7 +329,14 @@ of these.
 
 # When something goes wrong
 
-**`snakemake: command not found`** — `source scripts/env_sherlock.sh`.
+**`pip: command not found`** (on your Mac) — there is no `pip` on macOS.
+Use `pixi install`, or `python3 -m pip` if you prefer.
+
+**`requires a different Python: 3.9.x not in '>=3.11'`** — your system
+Python is too old. `pixi install` fetches its own 3.12 and ignores it.
+
+**`snakemake: command not found`** (on Sherlock) —
+`source scripts/env_sherlock.sh`.
 
 **`Directory cannot be locked`** — a previous run was killed:
 `bash scripts/run_sherlock.sh <NAME> --unlock`.
@@ -328,3 +388,33 @@ One rule holds the whole thing together: **the bundle is enough**. It
 carries the counts, the QC, the reference tables, the config, the git
 commit and a checksum of every member. Given a figure and its bundle you
 can always say which code and which settings produced it.
+
+---
+
+# One thing still undecided: the licence
+
+The repo has no `LICENSE` file, and that is deliberate for now.
+
+Without one, default copyright applies: nobody has permission to copy,
+modify or redistribute the code, even if the repo is public. That is the
+right default while you think about it, and it is why the GitHub licence
+dropdown should stay on **None**.
+
+When you do decide, two things are worth knowing. A licence *grants*
+permission rather than restricting it — if the goal is that others not use
+the work, the lever is keeping the repo private, not the licence text. And
+at Stanford the choice is not purely yours: the University generally owns
+copyright in software created by its staff and students, such work is
+licensed through the Office of Technology Licensing, and University-owned
+code should carry `Copyright © 2026 The Board of Trustees of The Leland
+Stanford Junior University` rather than a personal name. OTL does not
+prefer one open-source licence over another. Sponsored-project funding can
+constrain the choice further.
+
+In practice labs put analysis code on GitHub under MIT or BSD-3 as a
+matter of course. Ask Jesse what the lab does; that is the answer that
+matters, and none of this is legal advice.
+
+`pyproject.toml` currently declares `license = { text = "MIT" }` with no
+file to back it. Resolve that when you decide — either add the matching
+LICENSE file or drop the line.
